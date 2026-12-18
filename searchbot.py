@@ -3,7 +3,7 @@
 و اطلاع‌رسانی خودکار آگهی‌های شهر مورد علاقه. آگهی‌های مهلت‌گذشته نمایش داده نمی‌شوند."""
 import json, os, re, urllib.request, urllib.error
 
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or json.load(open("config.json", encoding="utf-8"))["bot_token"]
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or ""
 
 PROVINCES = ["آذربایجان شرقی", "آذربایجان غربی", "اردبیل", "اصفهان", "البرز", "ایلام",
              "بوشهر", "تهران", "چهارمحال و بختیاری", "خراسان جنوبی", "خراسان رضوی",
