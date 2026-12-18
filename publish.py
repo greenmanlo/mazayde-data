@@ -121,6 +121,41 @@ def render(a):
 def esc(t):
     return (str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
+MENU_TEXT = """🤖 <b>خدمات ربات مزایده یاب</b>
+
+• 🔎 جستجوی آگهی‌ها به تفکیک شهر، استان و نوع مزایده
+• 🔔 اطلاع‌رسانی خودکار آگهی‌های جدید شهر شما در پیام خصوصی
+
+برای شروع روی یکی از دکمه‌های زیر بزنید:"""
+
+def pin_menu(state):
+    """پیام منوی سنجاق‌شده کانال با دکمه‌های ورود به ربات."""
+    kb = {"inline_keyboard": [
+        [{"text": "🔎 جستجوی آگهی‌ها", "url": "https://t.me/mozayedeyabbot?start=search"}],
+        [{"text": "🔔 اطلاع‌رسانی شهر من", "url": "https://t.me/mozayedeyabbot?start=notif"}],
+    ]}
+    body = {"chat_id": CHAT, "text": MENU_TEXT, "parse_mode": "HTML",
+            "disable_web_page_preview": True, "reply_markup": kb}
+    mid = state.get("menu_msg_id")
+    try:
+        if mid:
+            body["message_id"] = mid
+            res = tg("editMessageText", body)
+            if not res.get("ok"):
+                body.pop("message_id", None)
+                res = tg("sendMessage", body)
+        else:
+            res = tg("sendMessage", body)
+        if res.get("ok"):
+            state["menu_msg_id"] = res["result"]["message_id"]
+            tg("pinChatMessage", {"chat_id": CHAT, "message_id": state["menu_msg_id"],
+                                  "disable_notification": True})
+            return True
+        print("خطای منوی کانال:", res.get("description"))
+    except Exception as e:
+        print("خطای منوی کانال:", e)
+    return False
+
 def main():
     auctions = json.load(open("data/auctions.json", encoding="utf-8"))
     try:
@@ -152,9 +187,10 @@ def main():
                 time.sleep(res.get("parameters", {}).get("retry_after", 10))
         time.sleep(PER_POST_DELAY)
 
+    pin_menu(state)
     st_path = gh_file("data/state.json")
     gh_commit("data/state.json",
-              json.dumps({"posted": sorted(posted)}, ensure_ascii=False).encode(),
+              json.dumps(state, ensure_ascii=False).encode(),
               "state: +%d posted" % sent, sha=st_path["sha"] if st_path else None)
     print("اتمام: %d پست جدید منتشر شد." % sent)
 
