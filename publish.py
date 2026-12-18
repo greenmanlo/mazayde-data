@@ -3,8 +3,8 @@
 قالب زیبا می‌سازد، به کانال می‌فرستد و وضعیت را در data/state.json ثبت می‌کند."""
 import json, os, subprocess, time, urllib.request, urllib.error
 
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or json.load(open("config.json", encoding="utf-8"))["bot_token"]
-CHAT = os.environ.get("TELEGRAM_CHAT") or json.load(open("config.json", encoding="utf-8"))["chat_id"]
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or ""
+CHAT = os.environ.get("TELEGRAM_CHAT") or "@mozayedehyab"
 MAX_PER_RUN = 25          # سقف پست در هر اجرا (جلوگیری از فلود تلگرام)
 PER_POST_DELAY = 1.2
 
