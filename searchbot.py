@@ -280,7 +280,10 @@ def main():
     except Exception:
         bstate = {}
     offset = int(bstate.get("update_offset") or 0)
+    me = tg("getMe", {})
+    print("[diag] getMe ok=%s username=%s" % (me.get("ok"), (me.get("result") or {}).get("username")))
     res = tg("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message", "callback_query"]})
+    print("[diag] getUpdates ok=%s count=%s desc=%s" % (res.get("ok"), len(res.get("result") or []), res.get("description")))
     if not res.get("ok"):
         print("telegram error:", res.get("description"))
         return
@@ -449,7 +452,13 @@ def main():
     if last != offset:
         bstate["update_offset"] = last
         json.dump(bstate, open("data/bot_state.json", "w", encoding="utf-8"), ensure_ascii=False)
-    notify_users(auctions)
+        print("[diag] offset advanced to", last)
+    else:
+        print("[diag] offset unchanged")
+    try:
+        notify_users(auctions)
+    except Exception as e:
+        import traceback; traceback.print_exc()
     if changed_prefs:
         save_prefs(prefs)
 
