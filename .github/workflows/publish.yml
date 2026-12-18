@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['data/auctions.json']
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '* * * * *'
   workflow_dispatch:
 
 permissions:
