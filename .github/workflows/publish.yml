@@ -1,7 +1,8 @@
 name: publish-to-telegram
 on:
-  repository_dispatch:
-    types: [new-auctions]
+  push:
+    branches: [main]
+    paths: ['data/auctions.json']
   workflow_dispatch:
 
 permissions:
