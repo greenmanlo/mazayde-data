@@ -1,20 +1,65 @@
 # -*- coding: utf-8 -*-
-"""ربات جستجوی «مزایده یاب»: پیام‌های کاربران را می‌خواند و از آرشیو جستجو می‌کند.
-روی GitHub Actions هر ۵ دقیقه اجرا می‌شود (getUpdates + ذخیره offset در ریپو)."""
+"""ربات جستجوی «مزایده یاب»: دکمه‌های انتخابی، جستجوی متنی، به‌خاطرسپاری شهر کاربر
+و اطلاع‌رسانی خودکار آگهی‌های شهر مورد علاقه. آگهی‌های مهلت‌گذشته نمایش داده نمی‌شوند."""
 import json, os, re, urllib.request, urllib.error
 
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or json.load(open("config.json", encoding="utf-8"))["bot_token"]
-HELP = """🔍 <b>جستجو در مزایده یاب</b>
 
-هر چیزی که می‌خواهید بنویسید تا در آرشیو جستجو شود. نمونه‌ها:
+PROVINCES = ["آذربایجان شرقی", "آذربایجان غربی", "اردبیل", "اصفهان", "البرز", "ایلام",
+             "بوشهر", "تهران", "چهارمحال و بختیاری", "خراسان جنوبی", "خراسان رضوی",
+             "خراسان شمالی", "خوزستان", "زنجان", "سمنان", "سیستان و بلوچستان", "فارس",
+             "قزوین", "قم", "کردستان", "کرمان", "کرمانشاه", "کهگیلویه و بویراحمد",
+             "گلستان", "گیلان", "لرستان", "مازندران", "مرکزی", "هرمزگان", "همدان", "یزد"]
+TYPES = ["خودرو", "املاک", "سیم کارت", "تملیکی", "کالا", "خوراکی", "اوراق", "شخصی"]
+TYPE_KEYWORDS = {
+    "خودرو": ["خودرو", "سواری", "وانت", "موتورسیکلت", "خودکار"],
+    "املاک": ["ملک", "زمین", "آپارتمان", "منزل", "مسکونی", "عرصه", "اعیان", "ساختمان", "باغ", "مرغداری", "ایاب"],
+    "سیم کارت": ["سیم کارت", "سیمکارت", "خط موبایل", "رهمند"],
+    "تملیکی": ["تملیکی", "مسترد"],
+    "کالا": ["کالا", "تجهیزات", "دستگاه", "موتور برق"],
+    "خوراکی": ["خواربار", "غله", "خوراکی", "نخود", "لوبیا", "برنج"],
+    "اوراق": ["اوراق", "ضبط", "کاغذ", "دفترچه"],
+    "شخصی": ["اموال شخصی", "شخصی"],
+}
+HELP = """🤖 <b>ربات مزایده یاب</b>
+
+⬇️ از دکمه‌های زیر استفاده کنید یا هر عبارتی را بنویسید. نمونه:
 • خودرو
 • اصفهان زمین
-• سیم کارت
-• تهران منزل مسکونی
+• مشهد
 
-راهنمایی: نام استان/شهر و نوع مزایده را با هم بنویسید.
-نتایج تازه‌ترین آگهی‌های منطبق هستند (حداکثر ۵ مورد)."""
+✅ اگر نام شهر یا استان را بنویسید، به‌خاطر سپرده می‌شود و آگهی‌های جدید همان شهر برایتان پیام خصوصی می‌آید.
+🕐 آگهی‌های مهلت‌گذشته نمایش داده نمی‌شوند."""
 
+# ---------------- تاریخ شمسی ----------------
+def jalali_today():
+    import datetime
+    d = datetime.date.today()
+    gy, gm, gd = d.year, d.month, d.day
+    g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    gy2 = gy + 1 if gm > 2 else gy
+    days = 355666 + 365 * gy + (gy2 + 3) // 4 - (gy2 + 99) // 100 + (gy2 + 399) // 400 + gd + g_d_m[gm - 1]
+    jy = -1595 + 33 * (days // 12053)
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm, jd = 1 + days // 31, 1 + days % 31
+    else:
+        jm, jd = 7 + (days - 186) // 30, 1 + (days - 186) % 30
+    return jy, jm, jd
+
+def not_expired(a):
+    m = re.match(r"(\d{4})/(\d{1,2})/(\d{1,2})", str(a.get("deadline_date") or ""))
+    if not m:
+        return True          # مهلت نامشخص → نشان بده
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return (y, mo, d) >= jalali_today()
+
+# ---------------- ابزار ----------------
 def tg(method, body):
     req = urllib.request.Request("https://api.telegram.org/bot" + BOT_TOKEN + "/" + method,
         data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -26,119 +71,289 @@ def tg(method, body):
 def esc(t):
     return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-def fmt_num(n):
+def fmt_toman(n):
     try:
-        return "{:,}".format(int(n)).replace(",", "،")
+        return "{:,}".format(int(n) // 10).replace(",", "،") + " تومان"
     except (TypeError, ValueError):
         return str(n)
 
 def norm(s):
     s = str(s or "").lower()
     s = re.sub("[\u200c\u200f\u200e]", " ", s)
-    s = re.sub("[يى]", "ی", s)
-    s = re.sub("[ك]", "ک", s)
-    s = re.sub("[أإآ]", "ا", s)
-    s = re.sub("ه\u200c", " ", s)
-    return re.sub("\\s+", " ", s).strip()
+    return re.sub("\\s+", " ", s).replace("ي", "ی").replace("ك", "ک").replace("أإآ", "ااا").strip()
 
-TYPE_KEYWORDS = {
-    "خودرو": ["خودرو", "خودکار", "سواری", "وانت", "موتورسیکلت"],
-    "املاک": ["ملک", "زمین", "آپارتمان", "منزل", "مسکونی", "عرصه", "اعیان", "ایاب", "ساختمان", "باغ", "مرغداری"],
-    "سیم کارت": ["سیم کارت", "سیمکارت", "خط موبایل", "رهمند"],
-    "شخصی": ["اموال شخصی", "شخصی"],
-    "تملیکی": ["تملیکی", "مسترد"],
-    "کالا": ["کالا", "تجهیزات", "دستگاه", "موتور برق"],
-    "خوراکی": ["خواربار", "غله", "خوراکی", "نخود", "لوبیا", "برنج"],
-    "اوراق": ["اوراق", "ضبط", "کاغذ", "دفترچه"],
-}
+def card_url(a):
+    if a.get("cart_id"):
+        return "https://fe.setadiran.ir/centralboard/#/card/" + str(a["cart_id"])
+    return "https://fe.setadiran.ir/centralboard/#/central-board-0"
 
-def search(auctions, query):
+def render_hit(a):
+    lines = ["📋 <b>%s</b>" % esc(a.get("title") or "—")]
+    loc = " — ".join(x for x in [a.get("province") or "", a.get("city") or ""] if x and x != a.get("province"))
+    if loc: lines.append("📍 " + esc(loc))
+    if a.get("organization"): lines.append("🏢 " + esc(a["organization"]))
+    if a.get("description"): lines.append("🏷 " + esc(a["description"]))
+    if a.get("base_price"): lines.append("💰 قیمت پایه: <b>%s</b>" % fmt_toman(a["base_price"]))
+    if a.get("deadline_date"): lines.append("⏰ مهلت: %s" % esc(a["deadline_date"]))
+    lines.append("🔢 <code>%s</code>" % esc(a.get("source_no") or ""))
+    lines.append('🔗 <a href="%s">مشاهده آگهی</a>' % esc(card_url(a)))
+    return "\n".join(lines)
+
+def search(auctions, query, city=None, limit=5):
     q = norm(query)
-    if not q:
-        return []
-    tokens = q.split(" ")
+    tokens = [t for t in (q or "").split(" ") if len(t) >= 2]
     scored = []
     for a in auctions:
-        if not a.get("title"):
+        if not a.get("title") or not not_expired(a):
             continue
-        hay = norm(" ".join([a.get("title") or "", a.get("organization") or "", a.get("description") or "",
-                             a.get("province") or "", a.get("city") or "", a.get("board_name") or ""]))
+        hay = norm(" ".join([a.get("title") or "", a.get("organization") or "",
+                             a.get("description") or "", a.get("province") or "",
+                             a.get("city") or "", a.get("board_name") or ""]))
         score = 0
+        if city:
+            cn = norm(city)
+            if a.get("city") and norm(a["city"]) == cn:
+                score += 20
+            elif a.get("province") and norm(a["province"]) == cn:
+                score += 12
         for tok in tokens:
-            if len(tok) < 2:
-                continue
             if tok in hay:
                 score += 3 if len(tok) >= 4 else 1
             if a.get("province") and tok == norm(a["province"]):
                 score += 6
             if a.get("city") and tok == norm(a["city"]):
                 score += 6
-            for typ, kws in TYPE_KEYWORDS.items():
-                if tok == norm(typ) or tok in [norm(k) for k in kws]:
-                    if any(norm(k) in hay for k in kws):
-                        score += 5
+            for kws in TYPE_KEYWORDS.values():
+                if tok in [norm(k) for k in kws] and any(norm(k) in hay for k in kws):
+                    score += 5
         if score:
             scored.append((score, a))
-    scored.sort(key=lambda x: (-x[0], str(x[1].get("source_no")), ), reverse=False)
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [a for _, a in scored[:5]]
+    scored.sort(key=lambda x: -x[0])
+    return [a for _, a in scored[:limit]]
 
-def render_hit(a):
-    lines = ["📋 <b>%s</b>" % esc(a.get("title") or "—")]
-    loc = " — ".join(x for x in [a.get("province") or "", a.get("city") or "" if a.get("city") != a.get("province") else ""] if x)
-    if loc: lines.append("📍 " + esc(loc))
-    if a.get("organization"): lines.append("🏢 " + esc(a["organization"]))
-    if a.get("description"): lines.append("🏷 " + esc(a["description"]))
-    if a.get("base_price"): lines.append("💰 قیمت پایه: %s ریال" % fmt_num(a["base_price"]))
-    if a.get("deadline_date"): lines.append("⏰ مهلت: %s" % esc(a["deadline_date"]))
-    lines.append("🔢 <code>%s</code>" % esc(a.get("source_no") or ""))
-    return "\n".join(lines)
+# ---------------- منوها ----------------
+def kb(rows):
+    return {"inline_keyboard": rows}
 
+def main_menu():
+    return kb([
+        [{"text": "🏙 استان‌ها", "callback_data": "prov"}, {"text": "🚗 نوع مزایده", "callback_data": "type"}],
+        [{"text": "🔔 شهر من / اطلاع‌رسانی", "callback_data": "prefs"}],
+        [{"text": "❓ راهنما", "callback_data": "help"}],
+    ])
+
+def province_menu():
+    rows, row = [], []
+    for p in PROVINCES:
+        row.append({"text": p, "callback_data": "prov:" + p})
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row: rows.append(row)
+    rows.append([{"text": "🔙 بازگشت", "callback_data": "menu"}])
+    return kb(rows)
+
+def type_menu():
+    rows, row = [], []
+    for t in TYPES:
+        row.append({"text": t, "callback_data": "type:" + t})
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row: rows.append(row)
+    rows.append([{"text": "🔙 بازگشت", "callback_data": "menu"}])
+    return kb(rows)
+
+def prefs_menu(prefs):
+    city = prefs.get("city") or "—ثبت نشده—"
+    onoff = "🔔 روشن" if prefs.get("notif") else "🔕 خاموش"
+    return kb([
+        [{"text": "🔕 خاموش کردن اطلاع‌رسانی" if prefs.get("notif") else "🔔 روشن کردن اطلاع‌رسانی",
+          "callback_data": "toggle"}],
+        [{"text": "🗑 پاک کردن شهر من", "callback_data": "clearcity"}],
+        [{"text": "🔙 بازگشت", "callback_data": "menu"}],
+    ])
+
+# ---------------- ذخیره ترجیحات ----------------
+def load_prefs():
+    try:
+        return json.load(open("data/user_prefs.json", encoding="utf-8"))
+    except Exception:
+        return {}
+
+def save_prefs(prefs):
+    json.dump(prefs, open("data/user_prefs.json", "w", encoding="utf-8"), ensure_ascii=False)
+
+# ---------------- اطلاع‌رسانی آگهی‌های جدید شهر کاربر ----------------
+def notify_users(auctions):
+    prefs = load_prefs()
+    dirty = False
+    max_no = max((str(a.get("source_no") or "") for a in auctions), default="")
+    for uid, p in prefs.items():
+        if not p.get("notif") or not p.get("city"):
+            continue
+        last = p.get("last_seen") or ""
+        newer = [a for a in auctions if str(a.get("source_no") or "") > last]
+        if not newer:
+            continue
+        hits = search(newer, "", city=p["city"], limit=5)
+        if hits:
+            body = ("🔔 <b>آگهی‌های جدید «%s»</b>\n\n" % esc(p["city"])) + \
+                   "\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in hits)
+            tg("sendMessage", {"chat_id": uid, "text": body, "parse_mode": "HTML",
+                               "disable_web_page_preview": True})
+        p["last_seen"] = max_no
+        dirty = True
+    if dirty:
+        save_prefs(prefs)
+
+# ---------------- اجرای اصلی ----------------
 def main():
     auctions = json.load(open("data/auctions.json", encoding="utf-8"))
+    prefs = load_prefs()
     try:
         bstate = json.load(open("data/bot_state.json", encoding="utf-8"))
     except Exception:
         bstate = {}
     offset = int(bstate.get("update_offset") or 0)
-    res = tg("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
-    if not res.get("ok") or not res.get("result"):
-        print("no updates")
+    res = tg("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message", "callback_query"]})
+    if not res.get("ok"):
+        print("telegram error:", res.get("description"))
         return
+    ups = res.get("result") or []
     last = offset
-    for up in res["result"]:
+    cities_archive = {norm(a.get("city")) for a in auctions if a.get("city")}
+    cities_archive.discard("")
+    changed_prefs = False
+
+    for up in ups:
         last = max(last, int(up["update_id"]) + 1)
+        uid_p = str((up.get("callback_query") or {}).get("from", {}).get("id") or
+                    (up.get("message") or {}).get("chat", {}).get("id") or "")
+        p = prefs.setdefault(uid_p, {})
+        cb = up.get("callback_query")
+        if cb:
+            data = cb.get("data") or ""
+            mid = cb.get("message", {}).get("message_id")
+            chat = cb.get("message", {}).get("chat", {}).get("id")
+            def answer(txt=None):
+                tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": txt})
+            if data == "menu":
+                tg("editMessageReplyMarkup", {"chat_id": chat, "message_id": mid,
+                    "reply_markup": main_menu()})
+                answer()
+            elif data == "help":
+                tg("sendMessage", {"chat_id": chat, "text": HELP, "parse_mode": "HTML"}); answer()
+            elif data == "prov":
+                tg("editMessageReplyMarkup", {"chat_id": chat, "message_id": mid,
+                    "reply_markup": province_menu()}); answer()
+            elif data == "type":
+                tg("editMessageReplyMarkup", {"chat_id": chat, "message_id": mid,
+                    "reply_markup": type_menu()}); answer()
+            elif data == "prefs":
+                city = p.get("city") or "—ثبت نشده—"
+                state = "🔔 روشن" if p.get("notif") else "🔕 خاموش"
+                tg("sendMessage", {"chat_id": chat,
+                    "text": "👤 شهر شما: <b>%s</b>\nاطلاع‌رسانی آگهی‌های جدید: %s" % (esc(city), state),
+                    "parse_mode": "HTML", "reply_markup": prefs_menu(p)}); answer()
+            elif data == "toggle":
+                p["notif"] = not p.get("notif")
+                if p["notif"] and not p.get("last_seen"):
+                    p["last_seen"] = max((str(a.get("source_no") or "") for a in auctions), default="")
+                changed_prefs = True
+                answer("🔔 اطلاع‌رسانی روشن شد" if p["notif"] else "🔕 خاموش شد")
+                tg("sendMessage", {"chat_id": chat,
+                    "text": ("🔔 اطلاع‌رسانی روشن شد. آگهی‌های جدید شهرتان را پیام می‌دهم."
+                             if p["notif"] else "🔕 اطلاع‌رسانی خاموش شد.")})
+            elif data == "clearcity":
+                p.pop("city", None); p["notif"] = False; changed_prefs = True
+                answer("پاک شد")
+                tg("sendMessage", {"chat_id": chat, "text": "🗑 شهر شما پاک شد.",
+                    "reply_markup": main_menu()})
+            elif data.startswith("prov:"):
+                prov = data[5:]
+                hits = search(auctions, "", city=prov, limit=5)
+                body = ("🏙 <b>آگهی‌های استان %s</b>\n\n" % esc(prov)) + \
+                       ("\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in hits)
+                        if hits else "❌ آگهی فعالی یافت نشد.")
+                tg("sendMessage", {"chat_id": chat, "text": body, "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "reply_markup": kb([[{"text": "🔔 آگهی‌های جدید %s را پیام بده" % prov,
+                                          "callback_data": "city:" + prov}],
+                                        [{"text": "🔙 بازگشت", "callback_data": "prov"}]])})
+                answer()
+            elif data.startswith("type:"):
+                t = data[5:]
+                hits = search(auctions, t, limit=5)
+                body = ("🚗 <b>آگهی‌های «%s»</b>\n\n" % esc(t)) + \
+                       ("\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in hits)
+                        if hits else "❌ نتیجه‌ای یافت نشد.")
+                tg("sendMessage", {"chat_id": chat, "text": body, "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "reply_markup": kb([[{"text": "🔙 بازگشت", "callback_data": "menu"}]])})
+                answer()
+            elif data.startswith("city:"):
+                city = data[5:]
+                p["city"] = city
+                p["notif"] = True
+                if not p.get("last_seen"):
+                    p["last_seen"] = max((str(a.get("source_no") or "") for a in auctions), default="")
+                changed_prefs = True
+                answer("ثبت شد ✅")
+                tg("sendMessage", {"chat_id": chat,
+                    "text": "✅ شهر شما <b>%s</b> ثبت شد و اطلاع‌رسانی روشن است.\n"
+                            "از این به بعد آگهی‌های جدید آن شهر را پیام خصوصی می‌دهم." % esc(city),
+                    "parse_mode": "HTML"})
+            continue
+
         msg = up.get("message") or {}
         chat = msg.get("chat", {}).get("id")
         text = (msg.get("text") or "").strip()
         if not chat or not text:
             continue
         low = text.lower()
-        if low in ("/start", "/help", "help", "راهنما"):
+        if low in ("/start", "start"):
             tg("sendMessage", {"chat_id": chat, "text": HELP, "parse_mode": "HTML",
-                               "disable_web_page_preview": True})
+                               "reply_markup": main_menu()})
             continue
-        hits = search(auctions, text)
+        if low in ("/help", "help", "راهنما"):
+            tg("sendMessage", {"chat_id": chat, "text": HELP, "parse_mode": "HTML"})
+            continue
+        # تشخیص شهر/استان در متن آزاد برای به‌خاطرسپاری
+        remembered = None
+        for tok in text.split():
+            tn = norm(tok)
+            if tn in [norm(x) for x in PROVINCES]:
+                remembered = tok; break
+            if tn in cities_archive:
+                remembered = tok; break
+        if remembered:
+            p["city"] = remembered
+            p["notif"] = True
+            if not p.get("last_seen"):
+                p["last_seen"] = max((str(a.get("source_no") or "") for a in auctions), default="")
+            changed_prefs = True
+            tg("sendMessage", {"chat_id": chat,
+                "text": "✅ <b>%s</b> به‌عنوان شهر/استان شما ثبت شد و اطلاع‌رسانی روشن است." % esc(remembered),
+                "parse_mode": "HTML",
+                "reply_markup": kb([[{"text": "🔕 خاموش کردن", "callback_data": "toggle"}]])})
+        hits = search(auctions, text, limit=5)
         if not hits:
             tg("sendMessage", {"chat_id": chat,
-                "text": "❌ نتیجه‌ای یافت نشد.\n\n" + esc("عبارت کوتاه‌تری امتحان کنید؛ مثلا: خودرو، زمین، اصفهان، سیم کارت")})
+                "text": "❌ نتیجه‌ای یافت نشد. عبارت کوتاه‌تری امتحان کنید؛ مثلا: خودرو، زمین، مشهد"})
             continue
         body = ("🔎 <b>%d نتیجه برای «%s»</b>\n\n" % (len(hits), esc(text))) + \
                ("\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in hits))
         tg("sendMessage", {"chat_id": chat, "text": body, "parse_mode": "HTML",
                            "disable_web_page_preview": True})
+        if not p.get("city") and len(text.split()) <= 2 and not low.startswith("/"):
+            tg("sendMessage", {"chat_id": chat,
+                "text": "💡 اگر می‌خواهید آگهی‌های جدید یک شهر را خودکار بگیرید، فقط نام شهر را بنویسید؛ مثلا: مشهد"})
+
     if last != offset:
         bstate["update_offset"] = last
-        json.dump(bstate, open("data/bot_state.json", "w", encoding="utf-8"),
-                  ensure_ascii=False)
-        print("offset advanced to", last)
-        # کامیت offset تا پیام‌ها دوباره پردازش نشوند
-        import subprocess
-        subprocess.run(["git", "config", "user.name", "bot"], check=False)
-        subprocess.run(["git", "config", "user.email", "bot@users.noreply.github.com"], check=False)
-        subprocess.run(["git", "add", "data/bot_state.json"], check=False)
-        subprocess.run(["git", "commit", "-m", "bot offset"], check=False)
-        subprocess.run(["git", "push"], check=False)
+        json.dump(bstate, open("data/bot_state.json", "w", encoding="utf-8"), ensure_ascii=False)
+    notify_users(auctions)
+    if changed_prefs:
+        save_prefs(prefs)
 
 if __name__ == "__main__":
     main()
