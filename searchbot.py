@@ -310,7 +310,13 @@ def main():
         if not chat or not text:
             continue
         low = text.lower()
-        if low in ("/start", "start"):
+        if low.startswith("/start"):
+            payload = text[6:].strip()
+            if payload in ("notif", "city", "شهر"):
+                tg("sendMessage", {"chat_id": chat,
+                    "text": "🔔 نام شهر یا استان خود را بنویسید تا ثبت شود و آگهی‌های جدیدش را پیام خصوصی بگیرید.\n"
+                            "مثال: <b>مشهد</b>", "parse_mode": "HTML"})
+                continue
             tg("sendMessage", {"chat_id": chat, "text": HELP, "parse_mode": "HTML",
                                "reply_markup": main_menu()})
             continue
