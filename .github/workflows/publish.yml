@@ -1,8 +1,10 @@
-name: publish-to-telegram
+name: publish-and-search
 on:
   push:
     branches: [main]
     paths: ['data/auctions.json']
+  schedule:
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -22,3 +24,5 @@ jobs:
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
         run: python publish.py
+      - name: Answer user searches
+        run: python searchbot.py
