@@ -42,35 +42,79 @@ def tg(method, body):
     except urllib.error.HTTPError as e:
         return json.loads(e.read())
 
-def fmt_num(n):
+def fmt_toman(n):
     try:
-        return "{:,}".format(int(n)).replace(",", "،")
+        return "{:,}".format(int(n) // 10).replace(",", "،") + " تومان"
     except (TypeError, ValueError):
         return str(n)
+
+def jalali_today():
+    import datetime
+    d = datetime.date.today()
+    gy, gm, gd = d.year, d.month, d.day
+    g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    gy2 = gy + 1 if gm > 2 else gy
+    days = 355666 + 365 * gy + (gy2 + 3) // 4 - (gy2 + 99) // 100 + (gy2 + 399) // 400 + gd + g_d_m[gm - 1]
+    jy = -1595 + 33 * (days // 12053)
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        return jy, 1 + days // 31, 1 + days % 31
+    return jy, 7 + (days - 186) // 30, 1 + (days - 186) % 30
+
+def not_expired(a):
+    import re
+    m = re.match(r"(\d{4})/(\d{1,2})/(\d{1,2})", str(a.get("deadline_date") or ""))
+    if not m:
+        return True          # مهلت نامشخص → نشان بده
+    return tuple(map(int, m.groups())) >= jalali_today()
 
 TAG_NAMES = {"1431": "مزایده املاک", "341": "مزایده قوه قضاییه", "1432": "مزایده خودرو",
              "31": "خرید کالا", "32": "خرید خدمت", "33": "مناقصه", "35": "اجاره",
              "343": "حراج اموال تملیکی", "4120": "مزایده متفرقه", "4121": "فروش اموال منقول",
              "4123": "واگذاری", "4128": "مشارکت", "4130": "ترک تشریفات", "1435": "سایر"}
 BOARD_NAMES = {"1": "سامانه خرید", "2": "سامانه مناقصه", "3": "سامانه مزایده"}
+SPA_URL = "https://fe.setadiran.ir/centralboard/#/central-board-0"
+
+AUC_STATES = {"0": "در حال انتشار", "1": "پایان‌یافته", "2": "لغو شده", "3": "متوقف"}
+
+def card_url(a):
+    if a.get("url"):
+        return str(a["url"]) if str(a["url"]).startswith("http") else "https://fe.setadiran.ir" + str(a["url"])
+    if a.get("cart_id"):
+        return "https://fe.setadiran.ir/centralboard/#/card/" + str(a["cart_id"])
+    return SPA_URL
 
 def render(a):
-    lines = ["🔔 <b>آگهی جدید مزایده</b>", "─" * 20]
+    lines = ["🔔 <b>%s</b>" % esc(BOARD_NAMES.get(a.get("_boardcode") or "", "آگهی مزایده")), "─" * 20]
     lines.append("📋 <b>%s</b>" % esc(a.get("title") or "—"))
     meta = []
     if a.get("organization"): meta.append("🏢 سازمان: " + esc(a["organization"]))
-    prov = esc(a.get("province") or "—")
-    meta.append("📍 استان: " + prov)
-    if a.get("base_price"): meta.append("💰 قیمت پایه: <b>%s ریال</b>" % fmt_num(a["base_price"]))
-    if a.get("deadline_date"): meta.append("⏰ مهلت پیشنهاد: <b>%s</b>" % esc(a["deadline_date"]))
+    prov = a.get("province") or ""
+    city = a.get("city") or ""
+    if prov and city: meta.append("📍 %s — شهر: %s" % (esc(prov), esc(city)))
+    elif prov: meta.append("📍 استان: " + esc(prov))
+    elif city: meta.append("📍 شهر: " + esc(city))
     if a.get("description"): meta.append("🏷 دسته: " + esc(a["description"]))
-    if a.get("source_no"): meta.append("🔢 شماره: <code>%s</code>" % esc(a["source_no"]))
+    if a.get("base_price"): meta.append("💰 قیمت پایه: <b>%s</b>" % fmt_toman(a["base_price"]))
+    if a.get("proposal_date"): meta.append("🗓 تاریخ انتشار/شروع: " + esc(a["proposal_date"]))
+    if a.get("deadline_date"): meta.append("⏰ مهلت پیشنهاد: <b>%s</b>" % esc(a["deadline_date"]))
+    stt = AUC_STATES.get(str(a.get("auc_state") or ""))
+    if stt: meta.append("📊 وضعیت: " + esc(stt))
+    if a.get("source_no"): meta.append("🔢 شماره آگهی: <code>%s</code>" % esc(a["source_no"]))
     lines += meta
     tags = ["#مزایده"]
     tc = a.get("_tagcode") or ""
     if tc in TAG_NAMES: tags.append("#" + TAG_NAMES[tc].replace(" ", "_"))
+    if prov: tags.append("#" + prov.replace(" ", "_"))
+    if city and city != prov: tags.append("#" + city.replace(" ", "_"))
+    if a.get("description"): tags.append("#" + str(a["description"]).replace(" ", "_"))
     lines.append(" ".join(tags))
-    lines.append('🔗 <a href="https://fe.setadiran.ir/centralboard/#/central-board-0">مشاهده در ستاد ایران</a>')
+    lines.append('🔗 <a href="%s">مشاهده آگهی در ستاد ایران</a>' % esc(card_url(a)))
     return "\n".join(lines)
 
 def esc(t):
@@ -83,7 +127,11 @@ def main():
     except Exception:
         state = {"posted": []}
     posted = set(state.get("posted", []))
-    new = [a for a in auctions if str(a.get("source_no")) not in posted and a.get("title")]
+    new = [a for a in auctions if str(a.get("source_no")) not in posted
+           and a.get("title") and not_expired(a)]
+    expired = [a for a in auctions if str(a.get("source_no")) not in posted and a.get("title")
+               and not not_expired(a)]
+    posted |= {str(a.get("source_no")) for a in expired}   # مهلت‌گذشته‌ها دیگر پست نمی‌شوند
     # تازه‌ترین‌ها اول (بر اساس مهلت نزدیک‌تر/شماره بزرگ‌تر)
     new.sort(key=lambda a: str(a.get("source_no") or ""), reverse=True)
     batch, new[:MAX_PER_RUN] = new[:MAX_PER_RUN], []
