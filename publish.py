@@ -114,7 +114,8 @@ def render(a):
     if city and city != prov: tags.append("#" + city.replace(" ", "_"))
     if a.get("description"): tags.append("#" + str(a["description"]).replace(" ", "_"))
     lines.append(" ".join(tags))
-    lines.append('🔗 <a href="%s">مشاهده آگهی در ستاد ایران</a>' % esc(card_url(a)))
+    lines.append("🔎 برای جزئیات کامل: در «جستجو» سایت ستاد، شماره آگهی بالا را وارد کنید.")
+    lines.append('🔗 <a href="%s">تابلوی مزایده ستاد ایران</a>' % SPA_URL)
     return "\n".join(lines)
 
 def esc(t):
