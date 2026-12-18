@@ -11,6 +11,12 @@ PROVINCES = ["آذربایجان شرقی", "آذربایجان غربی", "ار
              "قزوین", "قم", "کردستان", "کرمان", "کرمانشاه", "کهگیلویه و بویراحمد",
              "گلستان", "گیلان", "لرستان", "مازندران", "مرکزی", "هرمزگان", "همدان", "یزد"]
 TYPES = ["خودرو", "املاک", "سیم کارت", "تملیکی", "کالا", "خوراکی", "اوراق", "شخصی"]
+# بازه‌های قیمت به تومان (base_price ستاد ریال است)
+PRICE_RANGES = [("زیر ۱۰۰ میلیون", 0, 100_000_000_0),
+                ("۱۰۰ تا ۵۰۰ میلیون", 100_000_000_0, 500_000_000_0),
+                ("۵۰۰ میلیون تا ۲ میلیارد", 500_000_000_0, 2_000_000_000_0),
+                ("۲ تا ۱۰ میلیارد", 2_000_000_000_0, 10_000_000_000_0),
+                ("بالای ۱۰ میلیارد", 10_000_000_000_0, 10**20)]
 TYPE_KEYWORDS = {
     "خودرو": ["خودرو", "سواری", "وانت", "موتورسیکلت", "خودکار"],
     "املاک": ["ملک", "زمین", "آپارتمان", "منزل", "مسکونی", "عرصه", "اعیان", "ساختمان", "باغ", "مرغداری", "ایاب"],
@@ -21,15 +27,23 @@ TYPE_KEYWORDS = {
     "اوراق": ["اوراق", "ضبط", "کاغذ", "دفترچه"],
     "شخصی": ["اموال شخصی", "شخصی"],
 }
-HELP = """🤖 <b>ربات مزایده یاب</b>
+HELP = """🤖 <b>ربات مزایده یاب — راهنمای کامل</b>
 
-⬇️ از دکمه‌های زیر استفاده کنید یا هر عبارتی را بنویسید. نمونه:
-• خودرو
-• اصفهان زمین
-• مشهد
+<b>۱) جستجوی متنی (ساده‌ترین راه):</b>
+هر عبارتی را بنویسید. شهر، استان و نوع را با هم می‌توانید بگویید:
+• <code>خودرو</code> — همه مزایده‌های خودرو
+• <code>مشهد</code> — آگهی‌های مشهد
+• <code>زمین اصفهان</code> — زمین در اصفهان
+• <code>سیم کارت</code> — مزایده سیم‌کارت
 
-✅ اگر نام شهر یا استان را بنویسید، به‌خاطر سپرده می‌شود و آگهی‌های جدید همان شهر برایتان پیام خصوصی می‌آید.
-🕐 آگهی‌های مهلت‌گذشته نمایش داده نمی‌شوند."""
+<b>۲) جستجوی قیمت:</b>
+بنویسید <code>خودرو زیر ۵۰۰ میلیون</code> یا از دکمه 💰 قیمت استفاده کنید.
+
+<b>۳) اطلاع‌رسانی خودکار:</b>
+نام شهر خود را بنویسید تا ثبت شود؛ از آن بعد هر آگهی جدید آن شهر را پیام خصوصی می‌فرستم. با دکمه «🔔 شهر من» قابل مدیریت است.
+
+🕐 آگهی‌های مهلت‌گذشته هرگز نمایش داده نمی‌شوند.
+🔎 در کانال هم روی هشتگ شهر (مثل #اصفهان) بزنید تا همه پست‌های همان شهر را ببینید."""
 
 # ---------------- تاریخ شمسی ----------------
 def jalali_today():
@@ -99,13 +113,20 @@ def render_hit(a):
     lines.append('🔗 <a href="%s">مشاهده آگهی</a>' % esc(card_url(a)))
     return "\n".join(lines)
 
-def search(auctions, query, city=None, limit=5):
+def search(auctions, query, city=None, limit=5, price=None):
     q = norm(query)
     tokens = [t for t in (q or "").split(" ") if len(t) >= 2]
     scored = []
     for a in auctions:
         if not a.get("title") or not not_expired(a):
             continue
+        if price is not None:
+            try:
+                bp = int(a.get("base_price") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not (price[0] <= bp < price[1]):
+                continue
         hay = norm(" ".join([a.get("title") or "", a.get("organization") or "",
                              a.get("description") or "", a.get("province") or "",
                              a.get("city") or "", a.get("board_name") or ""]))
@@ -128,6 +149,8 @@ def search(auctions, query, city=None, limit=5):
                     score += 5
         if score:
             scored.append((score, a))
+        elif price is not None and not tokens:
+            scored.append((1, a))        # جستجوی فقط-قیمت
     scored.sort(key=lambda x: -x[0])
     return [a for _, a in scored[:limit]]
 
@@ -138,6 +161,7 @@ def kb(rows):
 def main_menu():
     return kb([
         [{"text": "🏙 استان‌ها", "callback_data": "prov"}, {"text": "🚗 نوع مزایده", "callback_data": "type"}],
+        [{"text": "💰 قیمت", "callback_data": "price"}],
         [{"text": "🔔 شهر من / اطلاع‌رسانی", "callback_data": "prefs"}],
         [{"text": "❓ راهنما", "callback_data": "help"}],
     ])
@@ -171,6 +195,48 @@ def prefs_menu(prefs):
         [{"text": "🗑 پاک کردن شهر من", "callback_data": "clearcity"}],
         [{"text": "🔙 بازگشت", "callback_data": "menu"}],
     ])
+
+def price_menu():
+    rows, row = [], []
+    for i, (label, lo, hi) in enumerate(PRICE_RANGES):
+        row.append({"text": label, "callback_data": "price:%d:%d" % (lo, hi)})
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row: rows.append(row)
+    rows.append([{"text": "🔙 بازگشت", "callback_data": "menu"}])
+    return kb(rows)
+
+FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
+
+def _toman_value(num, unit):
+    v = float(num.replace(",", "") or 0)
+    if unit == "میلیارد":
+        return v * 1_000_000_000
+    if unit == "میلیون":
+        return v * 1_000_000
+    return v                # عدد بی‌واحد = تومان
+
+def parse_price(text):
+    """بازه قیمت به ریال از متن فارسی: «زیر ۵۰۰ میلیون»، «بالای ۲ میلیارد»، «از ۱۰۰ تا ۵۰۰ میلیون»"""
+    t = norm(text).translate(FA_DIGITS)
+    raw = [(n, u or "") for n, u in re.findall(r'([\d.,]+)\s*(میلیارد|میلیون)?', t)
+           if n.replace(",", "")]
+    if not raw:
+        return None
+    # اگر واحد فقط بعد از عدد دوم آمده، اولی همان واحد را به ارث می‌برد («از ۱۰۰ تا ۵۰۰ میلیون»)
+    if len(raw) >= 2 and not raw[0][1] and raw[-1][1]:
+        raw = [(n, raw[-1][1]) for n, u in raw]
+    vals = [_toman_value(n, u) for n, u in raw]
+    rial = lambda v: int(v * 10)
+    if re.search(r'(زیر|کمتر از|حداکثر)', t) and not re.search(r'از\s*[\d]', t):
+        return (0, rial(min(vals)) or 1)
+    if re.search(r'(بالای|بیشتر از|بالاتر از)', t):
+        return (rial(max(vals)), 10**20)
+    if len(vals) >= 2:
+        return (rial(min(vals)), rial(max(vals)) or (rial(min(vals)) + 1))
+    if re.search(r'تا', t):
+        return (0, rial(max(vals)) or 1)
+    return None
 
 # ---------------- ذخیره ترجیحات ----------------
 def load_prefs():
@@ -223,6 +289,7 @@ def main():
     cities_archive = {norm(a.get("city")) for a in auctions if a.get("city")}
     cities_archive.discard("")
     changed_prefs = False
+    replied = {}          # ضداسپم: حداکثر ۶ پاسخ به هر کاربر در هر اجرا
 
     for up in ups:
         last = max(last, int(up["update_id"]) + 1)
@@ -248,6 +315,20 @@ def main():
             elif data == "type":
                 tg("editMessageReplyMarkup", {"chat_id": chat, "message_id": mid,
                     "reply_markup": type_menu()}); answer()
+            elif data == "price":
+                tg("editMessageReplyMarkup", {"chat_id": chat, "message_id": mid,
+                    "reply_markup": price_menu()}); answer()
+            elif data.startswith("price:"):
+                lo, hi = data[6:].split(":")
+                hits = search(auctions, "", price=(int(lo), int(hi)), limit=5)
+                label = next((lbl for lbl, l2, h2 in PRICE_RANGES if (l2, h2) == (int(lo), int(hi))), "بازه انتخابی")
+                body = ("💰 <b>آگهی‌های «%s»</b>\n\n" % esc(label)) + \
+                       ("\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in hits)
+                        if hits else "❌ آگهی فعالی در این بازه یافت نشد. بازه دیگری امتحان کنید.")
+                tg("sendMessage", {"chat_id": chat, "text": body, "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "reply_markup": kb([[{"text": "🔙 بازگشت", "callback_data": "price"}]])})
+                answer()
             elif data == "prefs":
                 city = p.get("city") or "—ثبت نشده—"
                 state = "🔔 روشن" if p.get("notif") else "🔕 خاموش"
@@ -309,6 +390,9 @@ def main():
         text = (msg.get("text") or "").strip()
         if not chat or not text:
             continue
+        replied[str(chat)] = replied.get(str(chat), 0) + 1
+        if replied[str(chat)] > 6:
+            continue
         low = text.lower()
         if low.startswith("/start"):
             payload = text[6:].strip()
@@ -341,13 +425,21 @@ def main():
                 "text": "✅ <b>%s</b> به‌عنوان شهر/استان شما ثبت شد و اطلاع‌رسانی روشن است." % esc(remembered),
                 "parse_mode": "HTML",
                 "reply_markup": kb([[{"text": "🔕 خاموش کردن", "callback_data": "toggle"}]])})
-        hits = search(auctions, text, limit=5)
+        hits = search(auctions, text, price=parse_price(text), limit=5)
         if not hits:
-            tg("sendMessage", {"chat_id": chat,
-                "text": "❌ نتیجه‌ای یافت نشد. عبارت کوتاه‌تری امتحان کنید؛ مثلا: خودرو، زمین، مشهد"})
+            if parse_price(text):
+                tg("sendMessage", {"chat_id": chat,
+                    "text": "❌ آگهی فعالی با این فیلترها یافت نشد.\n"
+                            "💡 بازه قیمت را بزرگ‌تر کنید یا کلمه کوتاه‌تری بنویسید."})
+            else:
+                tg("sendMessage", {"chat_id": chat,
+                    "text": "❌ نتیجه‌ای یافت نشد. عبارت کوتاه‌تری امتحان کنید؛ مثلا: خودرو، زمین، مشهد\n"
+                            "💡 برای فیلتر قیمت می‌توانید بنویسید: «خودرو زیر ۵۰۰ میلیون»"})
             continue
         body = ("🔎 <b>%d نتیجه برای «%s»</b>\n\n" % (len(hits), esc(text))) + \
                ("\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in hits))
+        if parse_price(text):
+            body += "\n\n💰 فیلتر قیمت اعمال شد."
         tg("sendMessage", {"chat_id": chat, "text": body, "parse_mode": "HTML",
                            "disable_web_page_preview": True})
         if not p.get("city") and len(text.split()) <= 2 and not low.startswith("/"):
