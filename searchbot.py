@@ -95,6 +95,34 @@ def join_prompt(chat_id):
                 "✅ عضو شوید، بعد دوباره پیام بدهید — ربات فعال خواهد شد.",
         "reply_markup": kb([[{"text": "👋 عضویت در کانال", "url": "https://t.me/mozayedehyab"}]])})
 
+# صفحه‌بندی آگهی‌های یک شهر (حافظه موقت سرور)
+CITY_PAGE_SIZE = 10
+_city_pages = {}          # uid -> [city, offset]
+
+def send_city_page(chat_id, uid, city, offset=0):
+    hits = search(auctions_cached(), "", city=city, limit=100000)
+    total = len(hits)
+    chunk = hits[offset:offset + CITY_PAGE_SIZE]
+    if not chunk:
+        tg("sendMessage", {"chat_id": chat_id,
+            "text": "❌ آگهی فعالی برای «%s» در آرشیو نیست." % esc(city)})
+        return
+    body = ("📍 <b>آگهی‌های «%s»</b> — %d آگهی (نمایش %d تا %d از %d)\n\n" %
+            (esc(city), total, offset + 1, offset + len(chunk), total)) + \
+            "\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in chunk)
+    rows = []
+    if offset + CITY_PAGE_SIZE < total:
+        rows.append([{"text": "⏭ آگهی‌های بعدی", "callback_data": "citypage:%s:%d" % (city, offset + CITY_PAGE_SIZE)}])
+    rows.append([{"text": "🔕 خاموش کردن اطلاع‌رسانی", "callback_data": "toggle"}])
+    tg("sendMessage", {"chat_id": chat_id, "text": body, "parse_mode": "HTML",
+        "disable_web_page_preview": True, "reply_markup": kb(rows)})
+
+_auctions_cache = [0]
+
+def auctions_cached():
+    # در همان چرخه‌ای که main خوانده، از متغیرش استفاده می‌کنیم
+    return _auctions_cache[0]
+
 def tg(method, body):
     req = urllib.request.Request("https://api.telegram.org/bot" + BOT_TOKEN + "/" + method,
         data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -299,6 +327,7 @@ def notify_users(auctions):
 # ---------------- اجرای اصلی ----------------
 def main(poll_timeout=0):
     auctions = json.load(open("data/auctions.json", encoding="utf-8"))
+    _auctions_cache[0] = auctions
     prefs = load_prefs()
     try:
         bstate = json.load(open("data/bot_state.json", encoding="utf-8"))
@@ -408,6 +437,10 @@ def main(poll_timeout=0):
                     "disable_web_page_preview": True,
                     "reply_markup": kb([[{"text": "🔙 بازگشت", "callback_data": "menu"}]])})
                 answer()
+            elif data.startswith("citypage:"):
+                _, cty, off = data.split(":", 2)
+                send_city_page(chat, uid_p, cty, int(off))
+                answer()
             elif data.startswith("city:"):
                 city = data[5:]
                 p["city"] = city
@@ -418,8 +451,10 @@ def main(poll_timeout=0):
                 answer("ثبت شد ✅")
                 tg("sendMessage", {"chat_id": chat,
                     "text": "✅ شهر شما <b>%s</b> ثبت شد و اطلاع‌رسانی روشن است.\n"
-                            "از این به بعد آگهی‌های جدید آن شهر را پیام خصوصی می‌دهم." % esc(city),
+                            "از این به بعد آگهی‌های جدید آن شهر را پیام خصوصی می‌دهم.\n"
+                            "👇 آگهی‌های فعلی آرشیو:" % esc(city),
                     "parse_mode": "HTML"})
+                send_city_page(chat, uid_p, city, 0)
             continue
 
         msg = up.get("message") or {}
@@ -459,9 +494,11 @@ def main(poll_timeout=0):
                 p["last_seen"] = max((str(a.get("source_no") or "") for a in auctions), default="")
             changed_prefs = True
             tg("sendMessage", {"chat_id": chat,
-                "text": "✅ <b>%s</b> به‌عنوان شهر/استان شما ثبت شد و اطلاع‌رسانی روشن است." % esc(remembered),
-                "parse_mode": "HTML",
-                "reply_markup": kb([[{"text": "🔕 خاموش کردن", "callback_data": "toggle"}]])})
+                "text": "✅ <b>%s</b> به‌عنوان شهر/استان شما ثبت شد و اطلاع‌رسانی روشن است.\n"
+                        "👇 آگهی‌های فعلی آرشیو:" % esc(remembered),
+                "parse_mode": "HTML"})
+            send_city_page(chat, uid_p, remembered, 0)
+            continue          # جستجوی عمومی لازم نیست؛ صفحه شهر نشان داده شد
         hits = search(auctions, text, price=parse_price(text), limit=5)
         if not hits:
             if parse_price(text):
