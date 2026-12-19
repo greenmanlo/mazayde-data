@@ -272,7 +272,7 @@ def notify_users(auctions):
         save_prefs(prefs)
 
 # ---------------- اجرای اصلی ----------------
-def main():
+def main(poll_timeout=0):
     auctions = json.load(open("data/auctions.json", encoding="utf-8"))
     prefs = load_prefs()
     try:
@@ -282,7 +282,7 @@ def main():
     offset = int(bstate.get("update_offset") or 0)
     me = tg("getMe", {})
     print("[diag] getMe ok=%s username=%s" % (me.get("ok"), (me.get("result") or {}).get("username")))
-    res = tg("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message", "callback_query"]})
+    res = tg("getUpdates", {"offset": offset, "timeout": poll_timeout, "allowed_updates": ["message", "callback_query"]})
     print("[diag] getUpdates ok=%s count=%s desc=%s" % (res.get("ok"), len(res.get("result") or []), res.get("description")))
     if not res.get("ok"):
         print("telegram error:", res.get("description"))
