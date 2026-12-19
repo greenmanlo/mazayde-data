@@ -9,12 +9,17 @@ MAX_PER_RUN = 25          # سقف پست در هر اجرا (جلوگیری ا�
 PER_POST_DELAY = 1.2
 
 def api_get(url):
-    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
-        "Authorization": "Bearer " + os.environ["GH_TOKEN"], "User-Agent": "mazayde-pub"})
+    h = {"Accept": "application/vnd.github+json", "User-Agent": "mazayde-pub"}
+    if os.environ.get("GH_TOKEN"):
+        h["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
+    req = urllib.request.Request(url, headers=h)
     return json.loads(urllib.request.urlopen(req, timeout=30).read())
 
+REPO_NAME = os.environ.get("REPO") or "greenmanlo/mazayde-data"
+BRANCH_NAME = os.environ.get("BRANCH") or "main"
+
 def gh_file(path):
-    url = "https://api.github.com/repos/%s/contents/%s?ref=%s" % (os.environ["REPO"], path, os.environ["BRANCH"])
+    url = "https://api.github.com/repos/%s/contents/%s?ref=%s" % (REPO_NAME, path, BRANCH_NAME)
     try:
         return api_get(url)
     except urllib.error.HTTPError as e:
@@ -24,11 +29,14 @@ def gh_file(path):
 
 def gh_commit(path, content_bytes, message, sha=None):
     import base64
-    body = {"message": message, "content": base64.b64encode(content_bytes).decode(), "branch": os.environ["BRANCH"]}
+    if not os.environ.get("GH_TOKEN"):
+        print("[publish] GH_TOKEN موجود نیست — فقط محلی ذخیره شد.")
+        return None
+    body = {"message": message, "content": base64.b64encode(content_bytes).decode(), "branch": BRANCH_NAME}
     if sha:
         body["sha"] = sha
     req = urllib.request.Request(
-        "https://api.github.com/repos/%s/contents/%s" % (os.environ["REPO"], path),
+        "https://api.github.com/repos/%s/contents/%s" % (REPO_NAME, path),
         data=json.dumps(body).encode(), method="PUT",
         headers={"Accept": "application/vnd.github+json", "Authorization": "Bearer " + os.environ["GH_TOKEN"],
                  "User-Agent": "mazayde-pub", "Content-Type": "application/json"})
@@ -188,6 +196,9 @@ def main():
         time.sleep(PER_POST_DELAY)
 
     pin_menu(state)
+    if sent == 0:
+        print("اتمام: پست جدیدی نبود؛ کامیت لازم نیست.")
+        return
     st_path = gh_file("data/state.json")
     gh_commit("data/state.json",
               json.dumps(state, ensure_ascii=False).encode(),
