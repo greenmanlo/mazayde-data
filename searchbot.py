@@ -33,6 +33,8 @@ HELP = """🤖 <b>ربات مزایده یاب — راهنمای کامل</b>
 هر عبارتی را بنویسید. شهر، استان و نوع را با هم می‌توانید بگویید:
 • <code>خودرو</code> — همه مزایده‌های خودرو
 • <code>مشهد</code> — آگهی‌های مشهد
+• <code>مشهد سیم کارت</code> — فقط سیم‌کارت در مشهد (شهر + نوع با هم ذخیره می‌شود)
+• در صفحه شهر، دکمه «🏷 انتخاب نوع آگهی» فیلتر نوع را تغییر می‌دهد
 • <code>زمین اصفهان</code> — زمین در اصفهان
 • <code>سیم کارت</code> — مزایده سیم‌کارت
 
@@ -99,23 +101,57 @@ def join_prompt(chat_id):
 CITY_PAGE_SIZE = 10
 _city_pages = {}          # uid -> [city, offset]
 
-def send_city_page(chat_id, uid, city, offset=0):
-    hits = search(auctions_cached(), "", city=city, limit=100000)
+def type_match(a, label):
+    """آیا آگهی با نوع انتخابی (کلید TYPE_KEYWORDS) می‌خواند؟"""
+    kws = TYPE_KEYWORDS.get(label) or []
+    if not kws:
+        return True
+    hay = norm(" ".join([a.get("title") or "", a.get("description") or ""]))
+    return any(norm(k) in hay for k in kws)
+
+def detect_type(text):
+    t = norm(text)
+    for label, kws in TYPE_KEYWORDS.items():
+        for k in kws:
+            if norm(k) in t:
+                return label
+    return None
+
+def send_city_page(chat_id, uid, city, ftype="", offset=0):
+    hits = [a for a in search(auctions_cached(), "", city=city, limit=100000)
+            if type_match(a, ftype)]
     total = len(hits)
     chunk = hits[offset:offset + CITY_PAGE_SIZE]
+    title = "«%s»" % city if not ftype else "«%s — %s»" % (city, ftype)
     if not chunk:
         tg("sendMessage", {"chat_id": chat_id,
-            "text": "❌ آگهی فعالی برای «%s» در آرشیو نیست." % esc(city)})
+            "text": "❌ آگهی فعالی برای %s در آرشیو نیست." % esc(title)})
         return
-    body = ("📍 <b>آگهی‌های «%s»</b> — %d آگهی (نمایش %d تا %d از %d)\n\n" %
-            (esc(city), total, offset + 1, offset + len(chunk), total)) + \
+    body = ("📍 <b>آگهی‌های %s</b> — %d آگهی (نمایش %d تا %d از %d)\n\n" %
+            (esc(title), total, offset + 1, offset + len(chunk), total)) + \
             "\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in chunk)
     rows = []
     if offset + CITY_PAGE_SIZE < total:
-        rows.append([{"text": "⏭ آگهی‌های بعدی", "callback_data": "citypage:%s:%d" % (city, offset + CITY_PAGE_SIZE)}])
+        rows.append([{"text": "⏭ آگهی‌های بعدی",
+                      "callback_data": "citypage:%s:%d" % (city + "|" + ftype, offset + CITY_PAGE_SIZE)}])
+    rows.append([{"text": ("🏷 فیلتر نوع: " + ftype) if ftype else "🏷 انتخاب نوع آگهی",
+                  "callback_data": "typesel"}])
     rows.append([{"text": "🔕 خاموش کردن اطلاع‌رسانی", "callback_data": "toggle"}])
     tg("sendMessage", {"chat_id": chat_id, "text": body, "parse_mode": "HTML",
         "disable_web_page_preview": True, "reply_markup": kb(rows)})
+
+def type_menu_rows(current=""):
+    rows, row = [], []
+    for label in TYPE_KEYWORDS:
+        btn = {"text": ("✅ " if label == current else "") + label,
+               "callback_data": "pick:" + label}
+        row.append(btn)
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    rows.append([{"text": "✖️ همه انواع (بدون فیلتر)", "callback_data": "pick:"}])
+    return rows
 
 _auctions_cache = [0]
 
@@ -313,9 +349,13 @@ def notify_users(auctions):
         newer = [a for a in auctions if str(a.get("source_no") or "") > last]
         if not newer:
             continue
-        hits = search(newer, "", city=p["city"], limit=5)
+        hits = search(newer, "", city=p["city"], limit=100000)
+        if p.get("type"):
+            hits = [a for a in hits if type_match(a, p["type"])]
+        hits = hits[:5]
         if hits:
-            body = ("🔔 <b>آگهی‌های جدید «%s»</b>\n\n" % esc(p["city"])) + \
+            body = ("🔔 <b>آگهی‌های جدید «%s»%s</b>\n\n" %
+                    (esc(p["city"]), (" — " + esc(p["type"])) if p.get("type") else "")) + \
                    "\n➖➖➖➖➖➖➖\n\n".join(render_hit(a) for a in hits)
             tg("sendMessage", {"chat_id": uid, "text": body, "parse_mode": "HTML",
                                "disable_web_page_preview": True})
@@ -438,8 +478,25 @@ def main(poll_timeout=0):
                     "reply_markup": kb([[{"text": "🔙 بازگشت", "callback_data": "menu"}]])})
                 answer()
             elif data.startswith("citypage:"):
-                _, cty, off = data.split(":", 2)
-                send_city_page(chat, uid_p, cty, int(off))
+                mid, off = data[9:].rsplit(":", 1)
+                cty, _, ftyp = mid.partition("|")
+                send_city_page(chat, uid_p, cty, ftyp, int(off))
+                answer()
+            elif data == "typesel":
+                tg("sendMessage", {"chat_id": chat,
+                    "text": "🏷 فقط آگهی‌های کدام نوع در شهرتان نمایش داده شود؟",
+                    "reply_markup": kb(type_menu_rows(p.get("type") or ""))})
+                answer()
+            elif data.startswith("pick:"):
+                p["type"] = data[5:] or ""
+                changed_prefs = True
+                if p.get("city"):
+                    send_city_page(chat, uid_p, p["city"], p["type"])
+                else:
+                    answer("ذخیره شد ✅ — حالا نام شهرتان را بنویسید")
+                    tg("sendMessage", {"chat_id": chat,
+                        "text": "✅ نوع آگهی ثبت شد. حالا <b>نام شهرتان را بنویسید</b> تا آگهی‌ها فیلتر شوند.\n"
+                                "مثال: <code>مشهد</code> یا <code>مشهد سیم کارت</code>", "parse_mode": "HTML"})
                 answer()
             elif data.startswith("city:"):
                 city = data[5:]
@@ -454,7 +511,7 @@ def main(poll_timeout=0):
                             "از این به بعد آگهی‌های جدید آن شهر را پیام خصوصی می‌دهم.\n"
                             "👇 آگهی‌های فعلی آرشیو:" % esc(city),
                     "parse_mode": "HTML"})
-                send_city_page(chat, uid_p, city, 0)
+                send_city_page(chat, uid_p, city, p.get("type") or "", 0)
             continue
 
         msg = up.get("message") or {}
@@ -490,14 +547,19 @@ def main(poll_timeout=0):
         if remembered:
             p["city"] = remembered
             p["notif"] = True
+            dtype = detect_type(text)
+            if dtype:
+                p["type"] = dtype
             if not p.get("last_seen"):
                 p["last_seen"] = max((str(a.get("source_no") or "") for a in auctions), default="")
             changed_prefs = True
             tg("sendMessage", {"chat_id": chat,
                 "text": "✅ <b>%s</b> به‌عنوان شهر/استان شما ثبت شد و اطلاع‌رسانی روشن است.\n"
-                        "👇 آگهی‌های فعلی آرشیو:" % esc(remembered),
+                        "%s👇 آگهی‌های فعلی آرشیو:" %
+                        (esc(remembered),
+                         ("🏷 فیلتر نوع: <b>%s</b>\n" % esc(dtype)) if dtype else ""),
                 "parse_mode": "HTML"})
-            send_city_page(chat, uid_p, remembered, 0)
+            send_city_page(chat, uid_p, remembered, p.get("type") or "", 0)
             continue          # جستجوی عمومی لازم نیست؛ صفحه شهر نشان داده شد
         hits = search(auctions, text, price=parse_price(text), limit=5)
         if not hits:
