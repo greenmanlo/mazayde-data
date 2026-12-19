@@ -74,6 +74,27 @@ def not_expired(a):
     return (y, mo, d) >= jalali_today()
 
 # ---------------- ابزار ----------------
+CHANNEL = "@mozayedehyab"   # فقط اعضای این کانال می‌توانند از ربات استفاده کنند
+
+def member_ok(uid, cache=None):
+    """آیا کاربر عضو کانال است؟ نتیجه در cache هر چرخه کش می‌شود."""
+    if cache is None:
+        cache = {}
+    if uid not in cache:
+        try:
+            res = tg("getChatMember", {"chat_id": CHANNEL, "user_id": int(uid)})
+            st = (res.get("result") or {}).get("status") or "left"
+            cache[uid] = st in ("creator", "administrator", "member", "restricted")
+        except Exception:
+            cache[uid] = False
+    return cache[uid]
+
+def join_prompt(chat_id):
+    tg("sendMessage", {"chat_id": chat_id,
+        "text": "🔒 برای استفاده از ربات، اول عضو کانال «مزایده یاب» شوید:\n\n"
+                "✅ عضو شوید، بعد دوباره پیام بدهید — ربات فعال خواهد شد.",
+        "reply_markup": kb([[{"text": "👋 عضویت در کانال", "url": "https://t.me/mozayedehyab"}]])})
+
 def tg(method, body):
     req = urllib.request.Request("https://api.telegram.org/bot" + BOT_TOKEN + "/" + method,
         data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -256,6 +277,10 @@ def notify_users(auctions):
     for uid, p in prefs.items():
         if not p.get("notif") or not p.get("city"):
             continue
+        if not member_ok(uid):
+            p["last_seen"] = max_no      # عضو نیست: آگهی‌ها را «دیده‌شده» علامت بزن تا بعد از عضویت سیل نباشد
+            dirty = True
+            continue
         last = p.get("last_seen") or ""
         newer = [a for a in auctions if str(a.get("source_no") or "") > last]
         if not newer:
@@ -293,11 +318,20 @@ def main(poll_timeout=0):
     cities_archive.discard("")
     changed_prefs = False
     replied = {}          # ضداسپم: حداکثر ۶ پاسخ به هر کاربر در هر اجرا
+    mem_cache = {}        # کش عضویت کانال در این چرخه
+    join_warned = set()
 
     for up in ups:
         last = max(last, int(up["update_id"]) + 1)
         uid_p = str((up.get("callback_query") or {}).get("from", {}).get("id") or
                     (up.get("message") or {}).get("chat", {}).get("id") or "")
+        if not member_ok(uid_p, mem_cache):
+            chat_id = (up.get("message") or {}).get("chat", {}).get("id") or \
+                      (up.get("callback_query") or {}).get("message", {}).get("chat", {}).get("id")
+            if chat_id and uid_p not in join_warned:
+                join_warned.add(uid_p)
+                join_prompt(chat_id)
+            continue
         p = prefs.setdefault(uid_p, {})
         cb = up.get("callback_query")
         if cb:
